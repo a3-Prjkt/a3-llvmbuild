@@ -28,9 +28,9 @@ sudo apt install --no-install-recommends -y \
         patchelf
 
 pushd ~ || exit
-wget https://github.com/Kitware/CMake/releases/download/v3.28.0/cmake-3.28.0-linux-x86_64.sh
-sudo sh cmake-3.28.0-linux-x86_64.sh --prefix=/usr/local --exclude-subdir
-rm -rf cmake-3.28.0-linux-x86_64.sh
+wget https://github.com/Kitware/CMake/releases/download/v3.29.1/cmake-3.29.1-linux-x86_64.sh
+sudo sh cmake-3.29.1-linux-x86_64.sh --prefix=/usr/local --exclude-subdir
+rm -rf cmake-3.29.1-linux-x86_64.sh
 popd || exit
 
 set -eo pipefail
@@ -48,7 +48,7 @@ msg "Building LLVM for $NAME..."
 ./build-llvm.py \
 	--vendor-string "$NAME" \
         --defines LLVM_PARALLEL_COMPILE_JOBS=$(nproc) LLVM_PARALLEL_LINK_JOBS=$(nproc) CMAKE_C_FLAGS=-O3 CMAKE_CXX_FLAGS=-O3 \
-        --ref release/17.x \
+        --ref release/18.x \
 	--projects "clang;lld;compiler-rt;polly" \
 	--targets AArch64 ARM X86 \
         --install-folder $PWD/install 2>&1 | tee build.log
