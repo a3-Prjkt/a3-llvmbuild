@@ -2,11 +2,6 @@ name: Build and release toolchain
 
 on:
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: Tag for the GitHub Release (for example, v1.0.0)
-        required: true
-        type: string
 
 permissions:
   contents: write
@@ -48,6 +43,22 @@ jobs:
               raise RuntimeError(f"Could not read the Clang version from: {clang_line}")
           clang_version = clang_match.group(1)
 
+          llvm_version_file = Path("src/llvm-project/cmake/Modules/LLVMVersion.cmake")
+          if not llvm_version_file.exists():
+              llvm_version_file = Path("src/llvm-project/llvm/CMakeLists.txt")
+          llvm_version_text = llvm_version_file.read_text(encoding="utf-8")
+          llvm_version_parts = []
+          for component in ("MAJOR", "MINOR", "PATCH"):
+              match = re.search(
+                  rf"set\(LLVM_VERSION_{component}\s+(\d+)\)", llvm_version_text
+              )
+              if not match:
+                  raise RuntimeError(
+                      f"Could not read LLVM_VERSION_{component} from: {llvm_version_file}"
+                  )
+              llvm_version_parts.append(match.group(1))
+          release_tag = f"v{'.'.join(llvm_version_parts)}"
+
           binutils_sources = [
               path for path in Path("src").glob("binutils-*") if path.is_dir()
           ]
@@ -71,11 +82,12 @@ jobs:
           Path("release-notes.md").write_text(notes + "\n", encoding="utf-8")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"title={title}\n")
+              output.write(f"release_tag={release_tag}\n")
           PY
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ steps.metadata.outputs.release_tag }}
           RELEASE_TITLE: ${{ steps.metadata.outputs.title }}
         run: gh release create "$RELEASE_TAG" a3-toolchain.tar.gz --target "$GITHUB_SHA" --title "$RELEASE_TITLE" --notes-file release-notes.md
