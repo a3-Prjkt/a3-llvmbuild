@@ -70,7 +70,7 @@ msg "Building LLVM for $NAME..."
     --ref release/23.x \
     --shallow-clone \
     --lto thin \
-    --pgo kernel-defconfig-slim \
+    --pgo kernel-defconfig \
     --targets AArch64 ARM X86 \
     --build-targets distribution \
     --install-targets distribution \
