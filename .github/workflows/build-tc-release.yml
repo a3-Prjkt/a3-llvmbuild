@@ -18,8 +18,13 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Free up disk space
+        timeout-minutes: 10
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+          for d in /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL; do
+            sudo rm -rf "$d" &
+          done
+          wait
           df -h /
 
       - name: Install tools
@@ -40,45 +45,6 @@ jobs:
 
       - name: Package toolchain
         run: tar -czf a3-toolchain.tar.gz install
-
-      - name: Push binaries to GitLab
-        env:
-          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
-        run: |
-          set -euo pipefail
-
-          : "${GITLAB_TOKEN:?GITLAB_TOKEN secret is not set}"
-
-          # GitHub masks the raw secret but NOT its base64 form, so mask that too.
-          auth_b64="$(printf 'oauth2:%s' "$GITLAB_TOKEN" | base64 -w0)"
-          echo "::add-mask::$auth_b64"
-          auth_header="Authorization: Basic $auth_b64"
-          repo_dir="$(mktemp -d "$RUNNER_TEMP/a3-clang.XXXXXX")"
-
-          GIT_LFS_SKIP_SMUDGE=1 git -c http.extraheader="$auth_header" clone \
-            --branch artifacts \
-            --single-branch \
-            https://gitlab.com/a3-Prjkt/a3-clang.git \
-            "$repo_dir"
-
-          git -C "$repo_dir" config http.extraheader "$auth_header"
-          git -C "$repo_dir" lfs install --local
-
-          rsync -a --delete --exclude='/.git/' install/ "$repo_dir/"
-          git -C "$repo_dir" lfs track "*"
-          printf '%s\n' '.gitattributes -filter -diff -merge text' >> "$repo_dir/.gitattributes"
-
-          git -C "$repo_dir" config user.name "github-actions[bot]"
-          git -C "$repo_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C "$repo_dir" add --all
-
-          if git -C "$repo_dir" diff --cached --quiet; then
-            echo "GitLab already has these binaries."
-            exit 0
-          fi
-
-          git -C "$repo_dir" commit -m "Update toolchain binaries"
-          git -C "$repo_dir" push origin HEAD:artifacts
 
       - name: Prepare release metadata
         id: metadata
@@ -154,3 +120,45 @@ jobs:
           RELEASE_TAG: ${{ steps.metadata.outputs.release_tag }}
           RELEASE_TITLE: ${{ steps.metadata.outputs.title }}
         run: gh release create "$RELEASE_TAG" a3-toolchain.tar.gz --target "$GITHUB_SHA" --title "$RELEASE_TITLE" --notes-file release-notes.md
+
+      # Last on purpose: the GitHub release is already published by this point,
+      # so a GitLab failure (token, LFS quota, network) still fails the job
+      # visibly but no longer costs you the release.
+      - name: Push binaries to GitLab
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          : "${GITLAB_TOKEN:?GITLAB_TOKEN secret is not set}"
+
+          # GitHub masks the raw secret but NOT its base64 form, so mask that too.
+          auth_b64="$(printf 'oauth2:%s' "$GITLAB_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth_b64"
+          auth_header="Authorization: Basic $auth_b64"
+          repo_dir="$(mktemp -d "$RUNNER_TEMP/a3-clang.XXXXXX")"
+
+          GIT_LFS_SKIP_SMUDGE=1 git -c http.extraheader="$auth_header" clone \
+            --branch artifacts \
+            --single-branch \
+            https://gitlab.com/a3-Prjkt/a3-clang.git \
+            "$repo_dir"
+
+          git -C "$repo_dir" config http.extraheader "$auth_header"
+          git -C "$repo_dir" lfs install --local
+
+          rsync -a --delete --exclude='/.git/' install/ "$repo_dir/"
+          git -C "$repo_dir" lfs track "*"
+          printf '%s\n' '.gitattributes -filter -diff -merge text' >> "$repo_dir/.gitattributes"
+
+          git -C "$repo_dir" config user.name "github-actions[bot]"
+          git -C "$repo_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$repo_dir" add --all
+
+          if git -C "$repo_dir" diff --cached --quiet; then
+            echo "GitLab already has these binaries."
+            exit 0
+          fi
+
+          git -C "$repo_dir" commit -m "Update toolchain binaries"
+          git -C "$repo_dir" push origin HEAD:artifacts
