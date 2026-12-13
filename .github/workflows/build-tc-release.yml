@@ -85,7 +85,7 @@ jobs:
           import os
           import re
           import subprocess
-          from datetime import datetime, timezone
+          from datetime import datetime, timedelta, timezone
           from pathlib import Path
 
           def command_output(*command):
@@ -129,8 +129,10 @@ jobs:
           if not re.fullmatch(r"\d+(?:\.\d+)+", binutils_version):
               raise RuntimeError(f"Could not read the binutils version from: {binutils_sources[0]}")
 
+          builder_commit = command_output("git", "rev-parse", "HEAD").strip()
           llvm_commit = command_output("git", "-C", "src/llvm-project", "rev-parse", "HEAD").strip()
-          build_date = datetime.now(timezone.utc).date()
+          build_datetime = datetime.now(timezone(timedelta(hours=8)))
+          build_date = build_datetime.date()
 
           # The tag must be unique per build. LLVM's version alone (e.g. v23.1.0
           # on release/23.x) repeats across many builds and made every re-run fail.
@@ -141,8 +143,10 @@ jobs:
               (
                   f"name: {title}",
                   f"build date: {build_date.isoformat()}",
+                  f"build time: {build_datetime.isoformat(timespec='seconds')}",
                   f"clang version: {clang_version}",
                   f"binutils version: {binutils_version}",
+                  f"builder commit: {builder_commit}",
                   f"llvm commit: {llvm_commit}",
               )
           )
