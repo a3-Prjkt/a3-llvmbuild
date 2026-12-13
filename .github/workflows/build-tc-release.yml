@@ -9,17 +9,34 @@ permissions:
 jobs:
   build-and-release:
     runs-on: ubuntu-24.04
+    # Explicit job limit (GitHub's hard cap for hosted runners is 360 minutes).
+    # A PGO + ThinLTO LLVM build on a 4-core runner may not finish in time; if it
+    # times out, drop --pgo/--lto in build-tc.sh or use a larger/self-hosted runner.
+    timeout-minutes: 360
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Install patchelf
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y git-lfs patchelf
+          sudo apt-get install -y git-lfs rsync
 
       - name: Build toolchain
         run: bash ./build-tc.sh
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
 
       - name: Package toolchain
         run: tar -czf a3-toolchain.tar.gz install
@@ -30,7 +47,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          auth_header="Authorization: Basic $(printf 'oauth2:%s' "$GITLAB_TOKEN" | base64 -w0)"
+          : "${GITLAB_TOKEN:?GITLAB_TOKEN secret is not set}"
+
+          # GitHub masks the raw secret but NOT its base64 form, so mask that too.
+          auth_b64="$(printf 'oauth2:%s' "$GITLAB_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth_b64"
+          auth_header="Authorization: Basic $auth_b64"
           repo_dir="$(mktemp -d "$RUNNER_TEMP/a3-clang.XXXXXX")"
 
           GIT_LFS_SKIP_SMUDGE=1 git -c http.extraheader="$auth_header" clone \
@@ -77,7 +99,9 @@ jobs:
               raise RuntimeError(f"Could not read the Clang version from: {clang_line}")
           clang_version = clang_match.group(1)
 
-          llvm_version_file = Path("src/llvm-project/cmake/Modules/LLVMVersion.cmake")
+          # In the llvm-project monorepo the version lives under llvm/ (the
+          # previous path was missing the "llvm/" prefix).
+          llvm_version_file = Path("src/llvm-project/llvm/cmake/Modules/LLVMVersion.cmake")
           if not llvm_version_file.exists():
               llvm_version_file = Path("src/llvm-project/llvm/CMakeLists.txt")
           llvm_version_text = llvm_version_file.read_text(encoding="utf-8")
@@ -91,7 +115,6 @@ jobs:
                       f"Could not read LLVM_VERSION_{component} from: {llvm_version_file}"
                   )
               llvm_version_parts.append(match.group(1))
-          release_tag = f"v{'.'.join(llvm_version_parts)}"
 
           binutils_sources = [
               path for path in Path("src").glob("binutils-*") if path.is_dir()
@@ -103,11 +126,17 @@ jobs:
               raise RuntimeError(f"Could not read the binutils version from: {binutils_sources[0]}")
 
           llvm_commit = command_output("git", "-C", "src/llvm-project", "rev-parse", "HEAD").strip()
+          build_date = datetime.now(timezone.utc).date()
+
+          # The tag must be unique per build. LLVM's version alone (e.g. v23.1.0
+          # on release/23.x) repeats across many builds and made every re-run fail.
+          release_tag = f"v{'.'.join(llvm_version_parts)}-{build_date:%Y%m%d}-{llvm_commit[:8]}"
+
           title = f"Æ3-clang-{clang_version}"
           notes = "\n".join(
               (
                   f"name: {title}",
-                  f"build date: {datetime.now(timezone.utc).date().isoformat()}",
+                  f"build date: {build_date.isoformat()}",
                   f"clang version: {clang_version}",
                   f"binutils version: {binutils_version}",
                   f"llvm commit: {llvm_commit}",
