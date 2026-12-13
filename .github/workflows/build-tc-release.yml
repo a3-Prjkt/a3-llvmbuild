@@ -44,7 +44,39 @@ jobs:
           if-no-files-found: ignore
 
       - name: Package toolchain
+        id: package
         run: tar -czf a3-toolchain.tar.gz install
+
+      - name: Upload toolchain to Gofile
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          server="$(curl -fsSL https://api.gofile.io/servers | python3 -c 'import json, sys; s = json.load(sys.stdin).get("data", {}).get("servers", []); print(s[0]["name"] if s else "upload")')"
+
+          if [ "$server" = "upload" ]; then
+            upload_url="https://upload.gofile.io/uploadfile"
+          else
+            upload_url="https://${server}.gofile.io/contents/uploadfile"
+          fi
+
+          auth_args=()
+          if [ -n "${GOFILE_TOKEN:-}" ]; then
+            auth_args=(-H "Authorization: Bearer $GOFILE_TOKEN")
+          fi
+
+          response="$(curl -fSL --retry 3 --retry-delay 5 "${auth_args[@]}" -F "file=@a3-toolchain.tar.gz" "$upload_url")"
+          download_url="$(printf '%s' "$response" | python3 -c 'import json, sys; p = json.load(sys.stdin); assert p.get("status") == "ok", p; print(p["data"]["downloadPage"])')"
+
+          echo "Gofile download URL: $download_url"
+          {
+            echo "### Gofile Backup"
+            echo "- **Archive:** \`a3-toolchain.tar.gz\`"
+            echo "- **Download:** $download_url"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Prepare release metadata
         id: metadata
@@ -65,22 +97,28 @@ jobs:
               raise RuntimeError(f"Could not read the Clang version from: {clang_line}")
           clang_version = clang_match.group(1)
 
-          # In the llvm-project monorepo the version lives under llvm/ (the
-          # previous path was missing the "llvm/" prefix).
-          llvm_version_file = Path("src/llvm-project/llvm/cmake/Modules/LLVMVersion.cmake")
-          if not llvm_version_file.exists():
-              llvm_version_file = Path("src/llvm-project/llvm/CMakeLists.txt")
-          llvm_version_text = llvm_version_file.read_text(encoding="utf-8")
-          llvm_version_parts = []
-          for component in ("MAJOR", "MINOR", "PATCH"):
-              match = re.search(
-                  rf"set\(LLVM_VERSION_{component}\s+(\d+)\)", llvm_version_text
-              )
-              if not match:
-                  raise RuntimeError(
-                      f"Could not read LLVM_VERSION_{component} from: {llvm_version_file}"
-                  )
-              llvm_version_parts.append(match.group(1))
+          # The version lives in the monorepo-root cmake/Modules/LLVMVersion.cmake
+          # (llvm/CMakeLists.txt includes it via ../cmake). The other locations
+          # are only fallbacks for older or unusual layouts.
+          llvm_root = Path("src/llvm-project")
+          llvm_version_parts = None
+          for candidate in (
+              llvm_root / "cmake/Modules/LLVMVersion.cmake",
+              llvm_root / "llvm/cmake/Modules/LLVMVersion.cmake",
+              llvm_root / "llvm/CMakeLists.txt",
+          ):
+              if not candidate.is_file():
+                  continue
+              text = candidate.read_text(encoding="utf-8")
+              found = [
+                  re.search(rf"set\(LLVM_VERSION_{component}\s+(\d+)\)", text)
+                  for component in ("MAJOR", "MINOR", "PATCH")
+              ]
+              if all(found):
+                  llvm_version_parts = [match.group(1) for match in found]
+                  break
+          if llvm_version_parts is None:
+              raise RuntimeError(f"Could not read the LLVM version from: {llvm_root}")
 
           binutils_sources = [
               path for path in Path("src").glob("binutils-*") if path.is_dir()
