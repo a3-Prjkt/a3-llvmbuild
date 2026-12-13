@@ -678,6 +678,10 @@ if args.pgo:
     else:
         instrumented = LLVMSlimInstrumentedBuilder()
     instrumented.build_targets = ['all' if args.full_toolchain else 'distribution']
+    if not args.full_toolchain and any(
+        pgo_target.startswith('kernel-') for pgo_target in args.pgo
+    ):
+        instrumented.build_targets.append('clang')
     instrumented.cmake_defines.update(common_cmake_defines)
     # We run the tests on the instrumented stage if the LLVM benchmark was enabled
     if 'llvm' in args.pgo:
