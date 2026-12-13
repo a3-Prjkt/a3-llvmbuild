@@ -24,6 +24,36 @@ jobs:
       - name: Package toolchain
         run: tar -czf a3-toolchain.tar.gz install
 
+      - name: Push binaries to GitLab
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          auth_header="Authorization: Basic $(printf 'oauth2:%s' "$GITLAB_TOKEN" | base64 -w0)"
+          repo_dir="$(mktemp -d "$RUNNER_TEMP/a3-clang.XXXXXX")"
+
+          git -c http.extraheader="$auth_header" clone \
+            --branch artifacts \
+            --single-branch \
+            https://gitlab.com/a3-Prjkt/a3-clang.git \
+            "$repo_dir"
+
+          mkdir -p "$repo_dir/toolchain"
+          rsync -a --delete install/ "$repo_dir/toolchain/"
+
+          git -C "$repo_dir" config user.name "github-actions[bot]"
+          git -C "$repo_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$repo_dir" add --all toolchain
+
+          if git -C "$repo_dir" diff --cached --quiet; then
+            echo "GitLab already has these binaries."
+            exit 0
+          fi
+
+          git -C "$repo_dir" commit -m "Update toolchain binaries"
+          git -c http.extraheader="$auth_header" -C "$repo_dir" push origin HEAD:artifacts
+
       - name: Prepare release metadata
         id: metadata
         run: |
