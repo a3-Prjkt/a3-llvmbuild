@@ -1,0 +1,81 @@
+name: Build and release toolchain
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Tag for the GitHub Release (for example, v1.0.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install patchelf
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf
+
+      - name: Build toolchain
+        run: bash ./build-tc.sh
+
+      - name: Package toolchain
+        run: tar -czf a3-toolchain.tar.gz install
+
+      - name: Prepare release metadata
+        id: metadata
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          def command_output(*command):
+              return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+          clang_line = command_output("install/bin/clang", "--version").splitlines()[0]
+          clang_match = re.search(r"\bclang version ([^\s]+)", clang_line)
+          if not clang_match:
+              raise RuntimeError(f"Could not read the Clang version from: {clang_line}")
+          clang_version = clang_match.group(1)
+
+          binutils_sources = [
+              path for path in Path("src").glob("binutils-*") if path.is_dir()
+          ]
+          if len(binutils_sources) != 1:
+              raise RuntimeError(f"Expected one binutils source directory, found {len(binutils_sources)}")
+          binutils_version = binutils_sources[0].name.removeprefix("binutils-")
+          if not re.fullmatch(r"\d+(?:\.\d+)+", binutils_version):
+              raise RuntimeError(f"Could not read the binutils version from: {binutils_sources[0]}")
+
+          llvm_commit = command_output("git", "-C", "src/llvm-project", "rev-parse", "HEAD").strip()
+          title = f"Æ3-clang-{clang_version}"
+          notes = "\n".join(
+              (
+                  f"name: {title}",
+                  f"build date: {datetime.now(timezone.utc).date().isoformat()}",
+                  f"clang version: {clang_version}",
+                  f"binutils version: {binutils_version}",
+                  f"llvm commit: {llvm_commit}",
+              )
+          )
+          Path("release-notes.md").write_text(notes + "\n", encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"title={title}\n")
+          PY
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TITLE: ${{ steps.metadata.outputs.title }}
+        run: gh release create "$RELEASE_TAG" a3-toolchain.tar.gz --target "$GITHUB_SHA" --title "$RELEASE_TITLE" --notes-file release-notes.md

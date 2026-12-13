@@ -14,6 +14,10 @@ There are times where a tip of tree LLVM build will have some issue fixed and it
 
 ## Getting started
 
+### Build and release with GitHub Actions
+
+To build and publish the toolchain from GitHub, open the **Build and release toolchain** workflow in the Actions tab, select **Run workflow**, and enter a release tag (for example, `v1.0.0`). The workflow builds the toolchain and creates a GitHub Release with a title based on the Clang version and release notes containing the build date, Clang version, binutils version, and LLVM commit. The release includes `a3-toolchain.tar.gz` containing the `install` directory.
+
 These scripts have been tested in a Docker image of the following distributions with the following packages installed. LLVM has [minimum host tool version requirements](https://llvm.org/docs/GettingStarted.html#software) so the latest stable version of the chosen distribution should be used whenever possible to ensure recent versions of the tools are used. Build errors from within LLVM are expected if the tool version is not recent enough, in which case it will need to be built from source or installed through other means. The scripts have been validated against Python 3.9 and newer. These scripts should be distribution agnostic. Please feel free to add different distribution install commands here through a pull request.
 
 * ### Debian/Ubuntu
