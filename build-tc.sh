@@ -9,6 +9,7 @@ export DEBIAN_FRONTEND=noninteractive
 # Variable(s)
 NAME="Æ3"
 CMAKE_VERSION="4.5.1"
+LLVM_REF="${LLVM_REF:-main}"
 
 # Function to show an informational message
 function msg() {
@@ -50,8 +51,8 @@ sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y \
     xz-utils \
     zlib1g-dev
 
-# Install a newer CMake. --skip-license is required: without it the installer
-# waits for an interactive "accept license" prompt and fails in CI.
+# Install a newer CMake non-interactively. (--exclude-subdir already switches the
+# installer to non-interactive mode; --skip-license just makes acceptance explicit.)
 msg "Installing CMake ${CMAKE_VERSION}..."
 cmake_installer="cmake-${CMAKE_VERSION}-linux-x86_64.sh"
 wget -q -O "/tmp/${cmake_installer}" \
@@ -82,7 +83,7 @@ msg "Building LLVM for $NAME..."
 ./build-llvm.py \
     --vendor-string "$NAME" \
     --defines "LLVM_PARALLEL_COMPILE_JOBS=$(nproc)" "LLVM_PARALLEL_LINK_JOBS=1" "CMAKE_C_FLAGS=-O3" "CMAKE_CXX_FLAGS=-O3" \
-    --ref llvmorg-23.1.7 \
+    --ref "$LLVM_REF" \
     --shallow-clone \
     --lto thin \
     --pgo kernel-defconfig-slim \
@@ -120,6 +121,7 @@ msg "Setting library load paths for portability..."
 while IFS= read -r -d '' bin; do
     if [[ "$(file -b "$bin")" =~ ELF.*interpreter ]]; then
         echo "$bin"
+        # shellcheck disable=SC2016  # literal $ORIGIN is intended, not a shell expansion
         patchelf --set-rpath '$ORIGIN/../lib' "$bin"
     fi
 done < <(find install -mindepth 2 -maxdepth 3 -type f -print0)

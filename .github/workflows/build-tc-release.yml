@@ -2,6 +2,12 @@ name: Build and release toolchain
 
 on:
   workflow_dispatch:
+    inputs:
+      llvm_ref:
+        description: 'LLVM branch or tag (e.g., main, release/23.x, llvmorg-23.1.7)'
+        required: true
+        default: 'main'
+        type: string
 
 permissions:
   contents: write
@@ -45,13 +51,13 @@ jobs:
           restore-keys: |
             ccache-${{ runner.os }}-${{ github.workflow }}-
             ccache-${{ runner.os }}-
-          max-size: 4G
-          save-always: true
-          prepend-path: true
+          max-size: 2G
 
       - name: Build toolchain
         # Leaves 30 minutes before the 360m job cap so logs and ccache still upload on timeout.
         timeout-minutes: 330
+        env:
+          LLVM_REF: ${{ inputs.llvm_ref }}
         run: bash ./build-tc.sh
 
       - name: Show ccache stats
@@ -110,7 +116,7 @@ jobs:
           import os
           import re
           import subprocess
-          from datetime import datetime, timezone
+          from datetime import datetime, timedelta, timezone
           from pathlib import Path
 
           def command_output(*command):
@@ -155,31 +161,46 @@ jobs:
               raise RuntimeError(f"Could not read the binutils version from: {binutils_sources[0]}")
 
           llvm_commit = command_output("git", "-C", "src/llvm-project", "rev-parse", "HEAD").strip()
-          build_date = datetime.now(timezone.utc).date()
+
+          # Same style as the original commits, which used GMT +8
+          # (change hours=8 to hours=0 for UTC).
+          build_time = datetime.now(timezone(timedelta(hours=8)))
+          gmt_offset = int(build_time.utcoffset().total_seconds() // 3600)
+          build_date_text = (
+              f"{build_time:%H:%M} {build_time:%B} {build_time.day}, {build_time.year} GMT {gmt_offset:+d}"
+          )
 
           # The tag must be unique per build. LLVM's version alone (e.g. v23.1.0
           # on release/23.x) repeats across many builds and made every re-run fail.
-          release_tag = f"v{'.'.join(llvm_version_parts)}-{build_date:%Y%m%d}-{llvm_commit[:8]}"
+          release_tag = f"v{'.'.join(llvm_version_parts)}-{build_time:%Y%m%d}-{llvm_commit[:8]}"
 
-          title = f"Æ3-clang-{clang_version}"
-
-          # This exact text is used both as the GitHub release notes and as the GitLab
-          # commit message, so the two always match.
+          # Layout of the original commits:
+          #   Æ3-clang: Bump to LLVM 16.0.1 build
+          #   Build date: 20:32 March 30, 2023 GMT +8
+          #   LLVM commit: https://github.com/llvm/llvm-project/commit/42d1b276
+          #   Clang Version: 16.0.1
+          #   Binutils version: 2.40
+          #   Builder commit: https://github.com/a3-Prjkt/a3-llvmbuild/commit/<sha>
           repository = os.environ.get("GITHUB_REPOSITORY", "unknown")
           workflow_sha = os.environ.get("GITHUB_SHA", "unknown")
-          notes = "\n".join(
-              (
-                  f"Update to {build_date.isoformat()} build",
-                  "",
-                  f"LLVM commit: https://github.com/llvm/llvm-project/commit/{llvm_commit}",
-                  f"Clang version: {clang_version}",
-                  f"Binutils version: {binutils_version}",
-                  f"Builder commit: https://github.com/{repository}/commit/{workflow_sha}",
-              )
+          subject = f"Æ3-clang: Bump to LLVM {clang_version} build"
+          body_lines = [
+              f"Build date: {build_date_text}",
+              f"LLVM commit: https://github.com/llvm/llvm-project/commit/{llvm_commit[:8]}",
+              f"Clang Version: {clang_version}",
+              f"Binutils version: {binutils_version}",
+              f"Builder commit: https://github.com/{repository}/commit/{workflow_sha}",
+          ]
+
+          # GitLab commit message: subject, blank line, body.
+          Path("commit-message.txt").write_text(
+              subject + "\n\n" + "\n".join(body_lines) + "\n", encoding="utf-8"
           )
-          Path("release-notes.md").write_text(notes + "\n", encoding="utf-8")
+          # GitHub release: the title is the subject, the notes are the body. Two
+          # trailing spaces make Markdown keep every line break.
+          Path("release-notes.md").write_text("  \n".join(body_lines) + "\n", encoding="utf-8")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"title={title}\n")
+              output.write(f"title={subject}\n")
               output.write(f"release_tag={release_tag}\n")
           PY
 
@@ -220,15 +241,17 @@ jobs:
 
           : "${GITLAB_TOKEN:?GITLAB_TOKEN secret is not set}"
 
-          # The commit message is the same text as the GitHub release notes, written
-          # by the metadata step. If that step failed, fall back to a minimal message.
-          commit_message_file="$PWD/release-notes.md"
+          # The commit message (subject + build info) is written by the metadata step and
+          # carries the same information as the GitHub release. If that step failed, fall
+          # back to a minimal message.
+          commit_message_file="$PWD/commit-message.txt"
           if [ ! -f "$commit_message_file" ]; then
             commit_message_file="$RUNNER_TEMP/commit-message.txt"
-            printf 'Update to %s build\n' "$(date -u +%Y-%m-%d)" > "$commit_message_file"
+            printf 'Æ3-clang: Update toolchain build\n' > "$commit_message_file"
           fi
 
           repo_dir="$(mktemp -d "$RUNNER_TEMP/a3-clang.XXXXXX")"
+          # shellcheck disable=SC2016  # the helper's own shell expands $GITLAB_TOKEN later, on purpose
           cred_helper='!f() { echo "username=Disconnect0"; echo "password=$GITLAB_TOKEN"; }; f'
 
           # GIT_LFS_SKIP_SMUDGE: do not download existing LFS objects just to overwrite them.
@@ -272,7 +295,14 @@ jobs:
           git -C "$repo_dir" add --renormalize .
 
           if git -C "$repo_dir" diff --cached --quiet; then
-            echo "GitLab already has these binaries."
+            echo "GitLab already has these binaries: this build is byte-identical to the current head of the 'artifacts' branch, so nothing was pushed."
+            echo "Branch head:"
+            git -C "$repo_dir" log -1 --format='  %h  %s  (%cd)' --date=iso
+            git -C "$repo_dir" log -1 --format=%b | sed -e '/^$/d' -e 's/^/    /'
+            echo "This build:"
+            sed -n '1p' "$commit_message_file" | sed 's/^/  /'
+            sed -n '3,$p' "$commit_message_file" | sed 's/^/    /'
+            echo "(Same LLVM commit on both sides means the LLVM ref has not moved since the last push.)"
             exit 0
           fi
 
@@ -280,3 +310,4 @@ jobs:
           echo "LFS-tracked files in this commit:"
           git -C "$repo_dir" lfs ls-files
           git -C "$repo_dir" push --force origin HEAD:artifacts
+          git -C "$repo_dir" log -1 --format='Pushed to artifacts: %h %s'
