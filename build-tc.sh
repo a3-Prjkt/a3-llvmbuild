@@ -66,21 +66,22 @@ cmake --version | sed -n '1p'
 msg "Building LLVM for $NAME..."
 ./build-llvm.py \
     --vendor-string "$NAME" \
-    --defines "LLVM_PARALLEL_COMPILE_JOBS=$(nproc)" "LLVM_PARALLEL_LINK_JOBS=$(nproc)" CMAKE_C_FLAGS=-O3 CMAKE_CXX_FLAGS=-O3 \
+    --defines "LLVM_PARALLEL_COMPILE_JOBS=$(nproc)" "LLVM_PARALLEL_LINK_JOBS=1" "CMAKE_C_FLAGS=-O3" "CMAKE_CXX_FLAGS=-O3" \
     --ref release/23.x \
     --shallow-clone \
     --lto thin \
-    --pgo kernel-defconfig-slim \
-    --targets AArch64 ARM X86 \
+    --pgo kernel-defconfig \
+    --targets AArch64 ARM \
     --build-targets distribution \
     --install-targets distribution \
+    --ccache \
     --install-folder "$PWD/install" 2>&1 | tee build.log
 # NOTE: --projects was removed on purpose. "clang;lld;compiler-rt;polly" are
 # already the script's defaults, and the option expects space-separated values.
 
 # Build binutils
 msg "Building binutils for $NAME..."
-./build-binutils.py --targets aarch64 arm x86_64 --install-folder "$PWD/install"
+./build-binutils.py --targets aarch64 arm --install-folder "$PWD/install"
 
 # Remove unused products
 msg "Removing unused products..."
