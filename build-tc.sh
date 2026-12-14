@@ -86,9 +86,10 @@ msg "Building LLVM for $NAME..."
     --shallow-clone \
     --lto thin \
     --pgo kernel-defconfig-slim \
-    --targets AArch64 ARM \
+    --targets AArch64 ARM X86 \
     --build-targets distribution \
     --install-targets distribution \
+    --quiet-cmake \
     --install-folder "$PWD/install" 2>&1 | tee build.log
 # NOTE: --projects was removed on purpose. "clang;lld;compiler-rt;polly" are
 # already the script's defaults, and the option expects space-separated values.
