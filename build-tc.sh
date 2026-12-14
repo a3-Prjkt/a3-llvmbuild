@@ -62,19 +62,33 @@ hash -r
 # sed (not head) so cmake is never killed by SIGPIPE under pipefail
 cmake --version | sed -n '1p'
 
+# Force kernel-*-slim to pick the first target in --targets (AArch64) instead of X86
+python3 - <<'PY'
+import pathlib, re
+
+for path in (pathlib.Path("tc_build/llvm.py"), pathlib.Path("build-llvm.py")):
+    if not path.is_file():
+        continue
+    text = path.read_text(encoding="utf-8")
+    if "-slim" in text and "host_target in" in text:
+        new_text, count = re.subn(r"(\bhost_target\s+in\b)", r"False and \1", text)
+        if count:
+            path.write_text(new_text, encoding="utf-8")
+            print(f"Patched {path} ({count} match) to prioritize first --targets entry for -slim")
+PY
+
 # Build LLVM
 msg "Building LLVM for $NAME..."
 ./build-llvm.py \
     --vendor-string "$NAME" \
     --defines "LLVM_PARALLEL_COMPILE_JOBS=$(nproc)" "LLVM_PARALLEL_LINK_JOBS=1" "CMAKE_C_FLAGS=-O3" "CMAKE_CXX_FLAGS=-O3" \
-    --ref release/23.x \
+    --ref llvmorg-23.1.7 \
     --shallow-clone \
     --lto thin \
-    --pgo kernel-defconfig \
+    --pgo kernel-defconfig-slim \
     --targets AArch64 ARM \
     --build-targets distribution \
     --install-targets distribution \
-    --ccache \
     --install-folder "$PWD/install" 2>&1 | tee build.log
 # NOTE: --projects was removed on purpose. "clang;lld;compiler-rt;polly" are
 # already the script's defaults, and the option expects space-separated values.
