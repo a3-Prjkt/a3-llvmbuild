@@ -1,6 +1,8 @@
 name: Build and release toolchain
 
 on:
+  schedule:
+    - cron: '0 0 * * 0'
   workflow_dispatch:
     inputs:
       llvm_ref:
@@ -57,7 +59,7 @@ jobs:
         # Leaves 30 minutes before the 360m job cap so logs and ccache still upload on timeout.
         timeout-minutes: 330
         env:
-          LLVM_REF: ${{ inputs.llvm_ref }}
+          LLVM_REF: ${{ inputs.llvm_ref || 'main' }}
         run: bash ./build-tc.sh
 
       - name: Show ccache stats
@@ -223,7 +225,12 @@ jobs:
             target_args=(--target "$GITHUB_REF_NAME")
           fi
 
-          if ! gh release create "$RELEASE_TAG" a3-toolchain.tar.gz "${target_args[@]}" --title "$RELEASE_TITLE" --notes-file release-notes.md; then
+          release_type_args=()
+          if [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]; then
+            release_type_args=(--prerelease)
+          fi
+
+          if ! gh release create "$RELEASE_TAG" a3-toolchain.tar.gz "${target_args[@]}" "${release_type_args[@]}" --title "$RELEASE_TITLE" --notes-file release-notes.md; then
             echo "::error::Release creation failed. For HTTP 403 'Resource not accessible by integration': check Settings > Rules for a rule on v* tags, or add a fine-grained PAT (Contents + Workflows: read and write) as the RELEASE_TOKEN repository secret."
             exit 1
           fi
@@ -232,7 +239,7 @@ jobs:
       # GitHub release step failed, and a GitLab failure (token, size limit,
       # network) is reported without failing the job or costing you the release.
       - name: Push binaries to GitLab
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        if: ${{ github.event_name == 'schedule' && !cancelled() && steps.package.outcome == 'success' }}
         continue-on-error: true
         env:
           GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
@@ -275,7 +282,10 @@ jobs:
 
           # Replace the repo contents with the new toolchain, keeping README.md
           # (it is not part of the toolchain itself).
-          rsync -a --delete --exclude='/.git/' --exclude='/README.md' install/ "$repo_dir/"
+          # IMPORTANT: tc-build writes install/.gitignore containing "*" (see
+          # tc_build/utils.py create_gitignore). Copying it would make git ignore the
+          # entire toolchain, stage nothing and report "already has these binaries".
+          rsync -a --delete --exclude='/.git/' --exclude='/README.md' --exclude='.gitignore' install/ "$repo_dir/"
 
           # Track versioned large LLVM/Clang binaries (current and future releases)
           # and dynamically catch any other file approaching GitLab's 100 MiB limit.
@@ -293,6 +303,16 @@ jobs:
 
           git -C "$repo_dir" add --all
           git -C "$repo_dir" add --renormalize .
+
+          # Safety net: if any rule (a stray .gitignore, an exclude file) makes git ignore
+          # files that must be pushed, stop here instead of silently pushing nothing.
+          ignored="$(git -C "$repo_dir" status --porcelain --ignored | sed -n '/^!!/p')"
+          if [ -n "$ignored" ]; then
+            echo "::error::git is ignoring files that must be pushed (a .gitignore or exclude rule is active):"
+            printf '%s\n' "$ignored" | sed -n '1,20p'
+            exit 1
+          fi
+          echo "Staged $(git -C "$repo_dir" diff --cached --name-only | wc -l) changed paths (install/ has $(find install -type f | wc -l) files)."
 
           if git -C "$repo_dir" diff --cached --quiet; then
             echo "GitLab already has these binaries: this build is byte-identical to the current head of the 'artifacts' branch, so nothing was pushed."
