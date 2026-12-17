@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 360
     env:
       CCACHE_DIR: /home/runner/.ccache
+      CCACHE_MAXSIZE: 2G
       CCACHE_COMPRESS: "true"
       CCACHE_COMPRESSLEVEL: "4"
       CCACHE_SLOPPINESS: "time_macros,include_file_mtime,include_file_ctime"
@@ -47,14 +48,32 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y rsync git-lfs ccache
 
-      - name: Setup ccache
-        uses: hendrikmuhs/ccache-action@v1.2
+      - name: Compute cache ref key
+        id: refkey
+        env:
+          LLVM_REF: ${{ inputs.llvm_ref || 'main' }}
+        run: |
+          echo "ref=$(printf '%s' "$LLVM_REF" | tr -c 'A-Za-z0-9._-' '-')" >> "$GITHUB_OUTPUT"
+          # main has its own cache lineage; every other ref (release/*, llvmorg-*) shares a "release" one.
+          if [ "$LLVM_REF" = "main" ]; then
+            echo "group=main" >> "$GITHUB_OUTPUT"
+          else
+            echo "group=release" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
         with:
-          key: ccache-${{ runner.os }}-${{ github.workflow }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /home/runner/.ccache
+          key: ccache-${{ runner.os }}-${{ steps.refkey.outputs.group }}-${{ steps.refkey.outputs.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ github.workflow }}-
-            ccache-${{ runner.os }}-
-          max-size: 2G
+            ccache-${{ runner.os }}-${{ steps.refkey.outputs.group }}-${{ steps.refkey.outputs.ref }}-
+            ccache-${{ runner.os }}-${{ steps.refkey.outputs.group }}-
+
+      - name: Reset ccache stats
+        run: |
+          mkdir -p "$CCACHE_DIR"
+          ccache --zero-stats
 
       - name: Build toolchain
         # Leaves 30 minutes before the 360m job cap so logs and ccache still upload on timeout.
@@ -66,6 +85,13 @@ jobs:
       - name: Show ccache stats
         if: always()
         run: ccache -s
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/.ccache
+          key: ccache-${{ runner.os }}-${{ steps.refkey.outputs.group }}-${{ steps.refkey.outputs.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload build log
         if: failure()
@@ -297,7 +323,8 @@ jobs:
 
           while IFS= read -r -d '' file; do
             rel_path="${file#"$repo_dir"/}"
-            if ! git -C "$repo_dir" check-attr filter -- "$rel_path" | grep -q ': filter: lfs$'; then
+            attr="$(git -C "$repo_dir" check-attr filter -- "$rel_path")"
+            if [[ "$attr" != *': filter: lfs' ]]; then
               printf '%s filter=lfs diff=lfs merge=lfs -text\n' "$rel_path" >> "$repo_dir/.gitattributes"
             fi
           done < <(find "$repo_dir" -path "$repo_dir/.git" -prune -o -type f -size +95M -print0)
