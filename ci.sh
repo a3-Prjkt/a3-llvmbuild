@@ -3,6 +3,8 @@
 base=$(dirname "$(readlink -f "$0")")
 install=$base/install
 src=$base/src
+NAME="${NAME:-Æ3}"
+LLVM_REF="${LLVM_REF:-main}"
 
 set -eu
 
@@ -70,7 +72,8 @@ from kernel import LLVMKernelBuilder
 builder = LLVMKernelBuilder()
 builder.folders.build = Path('$base/build/linux')
 builder.folders.source = Path('$linux')
-builder.matrix = {'defconfig': ['X86']}
+# Profile the supported arm64, 32-bit ARM, and x86_64 kernel configurations.
+builder.matrix = {'defconfig': ['AArch64', 'ARM', 'X86']}
 builder.toolchain_prefix = Path('$install')
 builder.silent = False
 
@@ -91,7 +94,8 @@ function do_llvm() {
     fi
 
     "$base"/build-llvm.py \
-        --projects clang lld \
+        --projects clang compiler-rt lld polly \
+        --ref "$LLVM_REF" \
         --targets AArch64 ARM X86 \
         --bolt \
         --lto thin \
@@ -99,7 +103,7 @@ function do_llvm() {
         --cspgo \
         --build-targets distribution \
         --install-targets distribution \
-        --vendor-string usertam \
+        --vendor-string "$NAME" \
         --install-folder "$install" \
         --quiet-cmake \
         --shallow-clone \
@@ -171,8 +175,20 @@ function do_unpack() {
 }
 
 function do_dist() {
-    local commit linux xz
+    local binutils_version build_date builder_commit clang_version commit linux title xz
     commit=$(git -C "$src"/llvm-project rev-parse HEAD)
+    builder_commit=$(git -C "$base" rev-parse --short=7 HEAD)
+    clang_version=$(
+        "$install"/bin/clang --version |
+            sed -n '1s/.*version \([^ ]*\).*/\1/p'
+    )
+    binutils_version=$(
+        "$install"/bin/aarch64-linux-gnu-ld --version |
+            sed -n '1s/.*[[:space:]]\([0-9][0-9.]*\)$/\1/p'
+    )
+    build_date=${BUILD_DATE:-$(date -u '+%Y-%m-%dT%H:%M:%SZ')}
+    build_date=$(TZ=Asia/Shanghai date -d "$build_date" '+%H:%M %B %d, %Y GMT +8')
+    title="${NAME}-clang: LLVM ${LLVM_BUILD_LABEL:-${commit:0:8}} build"
 
     # build-llvm.py downloads the Linux source for PGO into src/linux-<version>
     linux=$(find "$src" -mindepth 1 -maxdepth 1 -type d -name 'linux-*' -printf '%f' -quit)
@@ -191,8 +207,13 @@ function do_dist() {
         -C "$install" $(ls "$install")
 
     cat <<EOF >"$base"/notes.md
-Built against the tip of llvm-project at commit [\`${commit:0:7}\`](https://github.com/llvm/llvm-project/commit/$commit).
-- Projects: clang, lld
+$title
+- Clang Version: $clang_version
+- Build date: $build_date
+- LLVM commit: llvm/llvm-project@${commit:0:8}
+- Binutils version: $binutils_version
+- Builder commit: $builder_commit
+- Projects: clang, compiler-rt, lld, polly
 - Targets: aarch64, arm, x86
 - PGO: IR and CSIR instrumentation, arm64 virtconfig, arm multi_v5/aspeed_g5/multi_v7 and x86_64 defconfig on $linux
 - PLO: BOLT, instrumentation, host kernel (arm64 virtconfig or x86_64 defconfig) on $linux

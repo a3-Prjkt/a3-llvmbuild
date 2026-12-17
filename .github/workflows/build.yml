@@ -1,11 +1,20 @@
 name: Build distribution
 on:
   workflow_dispatch:
+    inputs:
+      llvm_ref:
+        description: LLVM branch or tag name (for example release/23.x or llvmorg-23.1.8)
+        type: string
+        default: main
+        required: true
   push:
   schedule:
   - cron: '0 0 * * MON'
 permissions:
   contents: read
+env:
+  NAME: Æ3
+  LLVM_REF: ${{ github.event.inputs.llvm_ref || 'main' }}
 jobs:
   # Pick one LLVM commit up front, so that every arch builds the same sources
   setup:
@@ -13,9 +22,33 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       llvm-commit: ${{ steps.llvm.outputs.commit }}
+      llvm-label: ${{ steps.llvm.outputs.label }}
+      build-date: ${{ steps.llvm.outputs.build_date }}
     steps:
     - id: llvm
-      run: echo "commit=$(git ls-remote https://github.com/llvm/llvm-project.git refs/heads/main | cut -f1)" >> "$GITHUB_OUTPUT"
+      shell: bash
+      run: |
+        set -euo pipefail
+        repo=https://github.com/llvm/llvm-project.git
+        branch_ref="refs/heads/$LLVM_REF"
+        tag_ref="refs/tags/$LLVM_REF"
+        refs=$(git ls-remote "$repo" "$branch_ref" "$tag_ref" "$tag_ref^{}")
+        tag_commit=$(awk -v ref="$tag_ref" '$2 == ref "^{}" { peeled = $1 } $2 == ref { tag = $1 } END { print peeled ? peeled : tag }' <<<"$refs")
+        branch_commit=$(awk -v ref="$branch_ref" '$2 == ref { print $1 }' <<<"$refs")
+        if [[ -n $tag_commit ]]; then
+          commit=$tag_commit
+          label=${LLVM_REF#llvmorg-}
+        else
+          commit=$branch_commit
+          label=${commit:0:8}
+        fi
+        if [[ -z $commit ]]; then
+          echo "LLVM branch or tag not found: $LLVM_REF" >&2
+          exit 1
+        fi
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
+        echo "label=$label" >> "$GITHUB_OUTPUT"
+        echo "build_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
 
   # Each LLVM stage is a job named after the stage it passes to '--actions-stage',
   # continuing from the artifact of the job in RESTORE
@@ -127,9 +160,12 @@ jobs:
 
   dist:
     name: Make distribution with binutils (${{ matrix.arch }})
-    needs: bolt
+    needs: [setup, bolt]
     strategy: *matrix
     runs-on: ${{ matrix.runner }}
+    env:
+      BUILD_DATE: ${{ needs.setup.outputs.build-date }}
+      LLVM_BUILD_LABEL: ${{ needs.setup.outputs.llvm-label }}
     steps:
     - uses: actions/checkout@main
     - uses: actions/download-artifact@main
