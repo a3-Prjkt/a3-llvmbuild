@@ -218,6 +218,19 @@ jobs:
     - uses: actions/download-artifact@main
       with:
         pattern: distribution-*
+    - name: Show release notes
+      run: |
+        found=false
+        for note in notes.md distribution-*/notes.md; do
+          [[ -f $note ]] || continue
+          found=true
+          echo "--- $note ---"
+          cat "$note"
+        done
+        if [[ $found == false ]]; then
+          echo "No distribution notes found" >&2
+          exit 1
+        fi
     - name: Publish release
       run: bash ci.sh release
       env:

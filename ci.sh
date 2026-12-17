@@ -225,10 +225,24 @@ EOF
 
 # Publish the distributions of every arch, downloaded into distribution-<arch>
 function do_release() {
-    local asset assets=() build_date clang_version note notes release_date release_version tag
+    local assets=() build_date clang_version note notes release_date release_version tag
+
+    shopt -s nullglob
+
+    # download-artifact extracts a single matching artifact into the workspace
+    # root, but extracts multiple matching artifacts into distribution-* dirs.
+    notes=("$base"/distribution-*/notes.md)
+    [[ ${#notes[@]} -gt 0 ]] || notes=("$base"/notes.md)
+    if [[ ${#notes[@]} -eq 0 ]]; then
+        echo "No distribution notes found under $base" >&2
+        return 1
+    fi
+    if [[ ! -f ${notes[0]} ]]; then
+        echo "No distribution notes found under $base" >&2
+        return 1
+    fi
 
     # Every arch must have been built from the same sources
-    notes=("$base"/distribution-*/notes.md)
     for note in "${notes[@]}"; do
         cmp "${notes[0]}" "$note"
     done
@@ -244,10 +258,14 @@ function do_release() {
     tag="$release_version-$release_date-${LLVM_COMMIT:0:8}"
 
     # Archive names already identify the LLVM commit or tag.
-    for asset in "$base"/distribution-*/a3-toolchain-*.tar.xz; do
-        assets+=("$asset")
-    done
-
+    assets=("$base"/distribution-*/a3-toolchain-*.tar.xz)
+    if [[ ${#assets[@]} -eq 0 ]]; then
+        assets=("$base"/a3-toolchain-*.tar.xz)
+    fi
+    if [[ ${#assets[@]} -eq 0 ]]; then
+        echo "No toolchain archives found under $base" >&2
+        return 1
+    fi
     gh release create "$tag" "${assets[@]}" \
         --title "$tag" \
         --notes-file "${notes[0]}" \
