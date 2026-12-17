@@ -8,6 +8,8 @@ on:
         default: main
         required: true
   push:
+    branches:
+    - master
   schedule:
   - cron: '0 0 * * MON'
 permissions:
@@ -200,7 +202,7 @@ jobs:
   release:
     name: Publish release
     needs: dist
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: write

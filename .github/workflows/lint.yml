@@ -2,7 +2,11 @@
 # * shellcheck and shfmt for shell scripts
 # * various tools for Python scripts
 name: Lint checks
-on: [push, pull_request]
+on:
+  push:
+    branches:
+    - master
+  pull_request:
 jobs:
   python:
       strategy:
