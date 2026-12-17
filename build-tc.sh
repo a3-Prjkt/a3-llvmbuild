@@ -87,7 +87,7 @@ msg "Building LLVM for $NAME..."
     --shallow-clone \
     --lto thin \
     --pgo kernel-defconfig-slim \
-    --targets AArch64 ARM X86 \
+    --targets AArch64 ARM \
     --build-targets distribution \
     --install-targets distribution \
     --quiet-cmake \
