@@ -99,7 +99,7 @@ class KernelBuilder(Builder):
             # try: ... finally: ... statement to ensure that this file is
             # always cleaned up.
             # pylint: disable-next=consider-using-with
-            kconfig_allconfig = NamedTemporaryFile(dir=self.folders.build)  # ruff:ignore[open-file-with-context-handler]
+            kconfig_allconfig = NamedTemporaryFile(dir=self.folders.build)  # ruff:ignore[open-file-without-context-manager]
 
             configs_to_disable = ['DRM_WERROR', 'WERROR']
             kconfig_allconfig_text = ''.join(
@@ -127,7 +127,7 @@ class KernelBuilder(Builder):
         # should be subscripted by string literals but the alphabetical sorting
         # is much easier to read and process and all other accesses to
         # make_variables use string literals.
-        make_cmd += [f"{key}={self.make_variables[key]}" for key in sorted(self.make_variables)]  # ty: ignore[invalid-key]
+        make_cmd += [f"{key}={self.make_variables[key]}" for key in sorted(self.make_variables)]  # ty: ignore[non-literal-typed-dict-key]
         make_cmd += [*self.config_targets, 'all']
 
         # If the user has any CFLAGS in their environment, they can cause issues when building tools.
