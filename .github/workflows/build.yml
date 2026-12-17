@@ -25,6 +25,7 @@ jobs:
     outputs:
       llvm-commit: ${{ steps.llvm.outputs.commit }}
       llvm-label: ${{ steps.llvm.outputs.label }}
+      llvm-archive-label: ${{ steps.llvm.outputs.archive_label }}
       build-date: ${{ steps.llvm.outputs.build_date }}
     steps:
     - id: llvm
@@ -40,9 +41,11 @@ jobs:
         if [[ -n $tag_commit ]]; then
           commit=$tag_commit
           label=${LLVM_REF#llvmorg-}
+          archive_label=$LLVM_REF
         else
           commit=$branch_commit
           label=${commit:0:8}
+          archive_label=$label
         fi
         if [[ -z $commit ]]; then
           echo "LLVM branch or tag not found: $LLVM_REF" >&2
@@ -50,6 +53,7 @@ jobs:
         fi
         echo "commit=$commit" >> "$GITHUB_OUTPUT"
         echo "label=$label" >> "$GITHUB_OUTPUT"
+        echo "archive_label=$archive_label" >> "$GITHUB_OUTPUT"
         echo "build_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
 
   # Each LLVM stage is a job named after the stage it passes to '--actions-stage',
@@ -63,8 +67,6 @@ jobs:
         include:
         - arch: x86_64
           runner: ubuntu-24.04
-        - arch: aarch64
-          runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     env:
       LLVM_COMMIT: ${{ needs.setup.outputs.llvm-commit }}
@@ -168,6 +170,7 @@ jobs:
     env:
       BUILD_DATE: ${{ needs.setup.outputs.build-date }}
       LLVM_BUILD_LABEL: ${{ needs.setup.outputs.llvm-label }}
+      LLVM_ARCHIVE_LABEL: ${{ needs.setup.outputs.llvm-archive-label }}
     steps:
     - uses: actions/checkout@main
     - uses: actions/download-artifact@main
@@ -187,7 +190,7 @@ jobs:
       with:
         name: distribution-${{ matrix.arch }}
         path: |
-          toolchain-*.tar.xz
+          a3-toolchain-*.tar.xz
           notes.md
     - name: Pack artifact
       if: failure()
@@ -201,12 +204,15 @@ jobs:
   # Publish every arch in one release from one job, so they share its tag
   release:
     name: Publish release
-    needs: dist
+    needs: [setup, dist]
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     concurrency: release
+    env:
+      BUILD_DATE: ${{ needs.setup.outputs.build-date }}
+      LLVM_COMMIT: ${{ needs.setup.outputs.llvm-commit }}
     steps:
     - uses: actions/checkout@main
     - uses: actions/download-artifact@main

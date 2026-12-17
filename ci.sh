@@ -175,7 +175,7 @@ function do_unpack() {
 }
 
 function do_dist() {
-    local binutils_version build_date builder_commit clang_version commit linux title xz
+    local archive_label binutils_version build_date builder_commit clang_version commit linux title xz
     commit=$(git -C "$src"/llvm-project rev-parse HEAD)
     builder_commit=$(git -C "$base" rev-parse --short=7 HEAD)
     clang_version=$(
@@ -189,6 +189,8 @@ function do_dist() {
     build_date=${BUILD_DATE:-$(date -u '+%Y-%m-%dT%H:%M:%SZ')}
     build_date=$(TZ=Asia/Shanghai date -d "$build_date" '+%H:%M %B %d, %Y GMT +8')
     title="${NAME}-clang: LLVM ${LLVM_BUILD_LABEL:-${commit:0:8}} build"
+    archive_label=${LLVM_ARCHIVE_LABEL:-${commit:0:8}}
+    archive_label=${archive_label//\//-}
 
     # build-llvm.py downloads the Linux source for PGO into src/linux-<version>
     linux=$(find "$src" -mindepth 1 -maxdepth 1 -type d -name 'linux-*' -printf '%f' -quit)
@@ -203,7 +205,7 @@ function do_dist() {
     tar --sort=name \
         --mtime='1970-01-01' \
         --owner=0 --group=0 --numeric-owner \
-        -I "$xz" -cf "$base/toolchain-$(uname -m).tar.xz" \
+        -I "$xz" -cf "$base/a3-toolchain-$archive_label.tar.xz" \
         -C "$install" $(ls "$install")
 
     cat <<EOF >"$base"/notes.md
@@ -216,21 +218,14 @@ $title
 - Projects: clang, compiler-rt, lld, polly
 - Targets: aarch64, arm, x86
 - PGO: IR and CSIR instrumentation, arm64 virtconfig, arm multi_v5/aspeed_g5/multi_v7 and x86_64 defconfig on $linux
-- PLO: BOLT, instrumentation, host kernel (arm64 virtconfig or x86_64 defconfig) on $linux
+- PLO: BOLT, instrumentation, x86_64 defconfig on $linux
 - LTO: ThinLTO
 EOF
 }
 
 # Publish the distributions of every arch, downloaded into distribution-<arch>
 function do_release() {
-    local asset assets=() month note notes rel tag
-    month=$(date +%y.%m)
-
-    # Releases are numbered within each month (YY.MM-1, YY.MM-2, ...), so
-    # find the highest number tagged so far
-    rel=$(gh api "repos/{owner}/{repo}/git/matching-refs/tags/$month-" \
-        --jq '[.[].ref | split("-")[1] | tonumber?] | max // 0')
-    tag=$month-$((rel + 1))
+    local asset assets=() build_date clang_version note notes release_date release_version tag
 
     # Every arch must have been built from the same sources
     notes=("$base"/distribution-*/notes.md)
@@ -238,10 +233,19 @@ function do_release() {
         cmp "${notes[0]}" "$note"
     done
 
-    # Add the tag to each asset name, as in toolchain-YY.MM-N-x86_64.tar.xz
-    for asset in "$base"/distribution-*/toolchain-*.tar.xz; do
-        assets+=("${asset%/*}/toolchain-$tag-${asset##*/toolchain-}")
-        mv "$asset" "${assets[-1]}"
+    clang_version=$(sed -n 's/^- Clang Version: //p' "${notes[0]}")
+    release_version=$(sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/' <<<"$clang_version")
+    if [[ ! $release_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "Could not determine release version from Clang version: $clang_version" >&2
+        return 1
+    fi
+    build_date=${BUILD_DATE:?BUILD_DATE is required to create a release tag}
+    release_date=$(TZ=Asia/Shanghai date -d "$build_date" '+%Y%m%d')
+    tag="$release_version-$release_date-${LLVM_COMMIT:0:8}"
+
+    # Archive names already identify the LLVM commit or tag.
+    for asset in "$base"/distribution-*/a3-toolchain-*.tar.xz; do
+        assets+=("$asset")
     done
 
     gh release create "$tag" "${assets[@]}" \
