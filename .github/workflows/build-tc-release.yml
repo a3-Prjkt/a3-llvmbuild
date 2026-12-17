@@ -57,8 +57,10 @@ jobs:
           # main has its own cache lineage; every other ref (release/*, llvmorg-*) shares a "release" one.
           if [ "$LLVM_REF" = "main" ]; then
             echo "group=main" >> "$GITHUB_OUTPUT"
+            echo "gitlab_branch=artifacts" >> "$GITHUB_OUTPUT"
           else
             echo "group=release" >> "$GITHUB_OUTPUT"
+            echo "gitlab_branch=artifacts-release" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Restore ccache
@@ -266,10 +268,11 @@ jobs:
       # GitHub release step failed, and a GitLab failure (token, size limit,
       # network) is reported without failing the job or costing you the release.
       - name: Push binaries to GitLab
-        if: ${{ github.event_name == 'schedule' && !cancelled() && steps.package.outcome == 'success' }}
+        if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !cancelled() && steps.package.outcome == 'success' }}
         continue-on-error: true
         env:
           GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          GITLAB_BRANCH: ${{ steps.refkey.outputs.gitlab_branch }}
         run: |
           set -euo pipefail
 
@@ -306,6 +309,22 @@ jobs:
           git -C "$repo_dir" config http.postBuffer 524288000
           git -C "$repo_dir" config user.name "Disconnect0"
           git -C "$repo_dir" config user.email "forestd.github@gmail.com"
+
+          # Keep main builds on the existing branch. Create the release branch
+          # from that branch on first use, then update its own history thereafter.
+          if [ "$GITLAB_BRANCH" != "artifacts" ]; then
+            if git -C "$repo_dir" ls-remote --exit-code --heads origin "refs/heads/$GITLAB_BRANCH" >/dev/null; then
+              git -C "$repo_dir" fetch --depth 1 origin "$GITLAB_BRANCH"
+              git -C "$repo_dir" switch --force-create "$GITLAB_BRANCH" FETCH_HEAD
+            else
+              lookup_status=$?
+              if [ "$lookup_status" -ne 2 ]; then
+                echo "::error::Could not check whether GitLab branch '$GITLAB_BRANCH' exists (git ls-remote exited $lookup_status)."
+                exit "$lookup_status"
+              fi
+              git -C "$repo_dir" switch --create "$GITLAB_BRANCH"
+            fi
+          fi
 
           # Replace the repo contents with the new toolchain, keeping README.md
           # (it is not part of the toolchain itself).
@@ -357,5 +376,5 @@ jobs:
           git -C "$repo_dir" commit -F "$commit_message_file"
           echo "LFS-tracked files in this commit:"
           git -C "$repo_dir" lfs ls-files
-          git -C "$repo_dir" push --force origin HEAD:artifacts
-          git -C "$repo_dir" log -1 --format='Pushed to artifacts: %h %s'
+          git -C "$repo_dir" push --force origin "HEAD:$GITLAB_BRANCH"
+          git -C "$repo_dir" log -1 --format="Pushed to $GITLAB_BRANCH: %h %s"
