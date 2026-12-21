@@ -225,7 +225,7 @@ EOF
 
 # Publish the distributions of every arch, downloaded into distribution-<arch>
 function do_release() {
-    local assets=() build_date clang_version note notes notes_body release_date release_version tag title
+    local assets=() build_date clang_version note notes notes_body release_args=() release_date release_version tag title
 
     shopt -s nullglob
 
@@ -272,8 +272,12 @@ function do_release() {
         echo "No toolchain archives found under $base" >&2
         return 1
     fi
+    if [[ $LLVM_REF == main ]]; then
+        release_args+=(--prerelease)
+    fi
     notes_body=$(tail -n +2 "${notes[0]}")
     gh release create "$tag" "${assets[@]}" \
+        "${release_args[@]}" \
         --title "$title" \
         --notes-file - \
         --target "$(git -C "$base" rev-parse HEAD)" <<<"$notes_body"

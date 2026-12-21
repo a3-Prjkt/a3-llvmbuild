@@ -14,224 +14,126 @@ on:
   - cron: '0 16 * * 6'
 permissions:
   contents: read
-env:
-  NAME: Æ3
-  LLVM_REF: ${{ github.event.inputs.llvm_ref || 'main' }}
 jobs:
-  # Pick one LLVM commit up front, so that every arch builds the same sources
-  setup:
-    name: Pick LLVM commit
+  # Plan one LLVM commit per target up front; on push/schedule, pair main with
+  # the latest stable llvmorg-X.Y.Z tag unless it has already been released.
+  plan:
+    name: Plan LLVM builds
     runs-on: ubuntu-latest
     outputs:
-      llvm-commit: ${{ steps.llvm.outputs.commit }}
-      llvm-label: ${{ steps.llvm.outputs.label }}
-      llvm-archive-label: ${{ steps.llvm.outputs.archive_label }}
-      build-date: ${{ steps.llvm.outputs.build_date }}
+      targets: ${{ steps.plan.outputs.targets }}
+      build-date: ${{ steps.plan.outputs.build_date }}
     steps:
-    - id: llvm
+    - id: plan
       shell: bash
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        INPUT_LLVM_REF: ${{ github.event.inputs.llvm_ref }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         repo=https://github.com/llvm/llvm-project.git
-        branch_ref="refs/heads/$LLVM_REF"
-        tag_ref="refs/tags/$LLVM_REF"
-        refs=$(git ls-remote "$repo" "$branch_ref" "$tag_ref" "$tag_ref^{}")
-        tag_commit=$(awk -v ref="$tag_ref" '$2 == ref "^{}" { peeled = $1 } $2 == ref { tag = $1 } END { print peeled ? peeled : tag }' <<<"$refs")
-        branch_commit=$(awk -v ref="$branch_ref" '$2 == ref { print $1 }' <<<"$refs")
-        if [[ -n $tag_commit ]]; then
-          commit=$tag_commit
-          label=${LLVM_REF#llvmorg-}
-          archive_label=$LLVM_REF
-        else
-          commit=$branch_commit
-          label=${commit:0:8}
-          archive_label=$label
-        fi
-        if [[ -z $commit ]]; then
-          echo "LLVM branch or tag not found: $LLVM_REF" >&2
-          exit 1
-        fi
-        echo "commit=$commit" >> "$GITHUB_OUTPUT"
-        echo "label=$label" >> "$GITHUB_OUTPUT"
-        echo "archive_label=$archive_label" >> "$GITHUB_OUTPUT"
-        echo "build_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+        targets='[]'
 
-  # Each LLVM stage is a job named after the stage it passes to '--actions-stage',
-  # continuing from the artifact of the job in RESTORE
-  bootstrap:
-    name: Build bootstrap LLVM (${{ matrix.arch }})
-    needs: setup
-    strategy: &matrix
+        add_target() {
+          local ref=$1 commit=$2 label=$3 archive_label=$4 prefix
+          prefix=${ref//\//-}
+          targets=$(jq -c \
+            --arg ref "$ref" \
+            --arg commit "$commit" \
+            --arg label "$label" \
+            --arg archive_label "$archive_label" \
+            --arg prefix "$prefix" \
+            '. + [{ref: $ref, commit: $commit, label: $label, archive_label: $archive_label, artifact_prefix: $prefix}]' \
+            <<<"$targets")
+        }
+
+        resolve_ref() {
+          local ref=$1 branch_ref tag_ref refs tag_commit branch_commit commit label archive_label
+          branch_ref="refs/heads/$ref"
+          tag_ref="refs/tags/$ref"
+          refs=$(git ls-remote "$repo" "$branch_ref" "$tag_ref" "$tag_ref^{}")
+          tag_commit=$(awk -v ref="$tag_ref" '$2 == ref "^{}" { peeled = $1 } $2 == ref { tag = $1 } END { print peeled ? peeled : tag }' <<<"$refs")
+          branch_commit=$(awk -v ref="$branch_ref" '$2 == ref { print $1 }' <<<"$refs")
+          if [[ -n $tag_commit ]]; then
+            commit=$tag_commit
+            label=${ref#llvmorg-}
+            archive_label=$ref
+          else
+            commit=$branch_commit
+            label=${commit:0:8}
+            archive_label=$label
+          fi
+          if [[ -z $commit ]]; then
+            echo "LLVM branch or tag not found: $ref" >&2
+            exit 1
+          fi
+          add_target "$ref" "$commit" "$label" "$archive_label"
+        }
+
+        if [[ $EVENT_NAME == workflow_dispatch ]]; then
+          resolve_ref "$INPUT_LLVM_REF"
+        else
+          resolve_ref main
+
+          tag_refs=$(git ls-remote --tags "$repo" 'refs/tags/llvmorg-*')
+          stable_info=$(awk '
+            $2 ~ /^refs\/tags\/llvmorg-[0-9]+\.[0-9]+\.[0-9]+(\^\{\})?$/ {
+              ref = $2
+              peeled = (ref ~ /\^\{\}$/)
+              sub(/^refs\/tags\//, "", ref)
+              sub(/\^\{\}$/, "", ref)
+              if (peeled) peeled_sha[ref] = $1
+              else tag_sha[ref] = $1
+            }
+            END {
+              for (t in tag_sha) {
+                print t, (t in peeled_sha ? peeled_sha[t] : tag_sha[t])
+              }
+              for (t in peeled_sha) {
+                if (!(t in tag_sha)) print t, peeled_sha[t]
+              }
+            }
+          ' <<<"$tag_refs" | sort -k1,1V | tail -n 1)
+
+          if [[ -z $stable_info ]]; then
+            echo "No stable LLVM release tag found" >&2
+            exit 1
+          fi
+
+          read -r stable_ref stable_commit <<<"$stable_info"
+          stable_label=${stable_ref#llvmorg-}
+          stable_short=${stable_commit:0:8}
+          escaped_label=${stable_label//./\\.}
+
+          existing_releases=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[] | select(.draft | not) | .tag_name')
+          matched_release=$(grep -E -- "-${stable_short}\$|^(v|llvmorg-)?${escaped_label}\$" <<<"$existing_releases" | head -n 1 || true)
+          if [[ -n $matched_release ]]; then
+            echo "Skipping $stable_ref ($stable_short): already released as $matched_release"
+          else
+            echo "Adding stable release target: $stable_ref ($stable_short)"
+            add_target "$stable_ref" "$stable_commit" "$stable_label" "$stable_ref"
+          fi
+        fi
+
+        echo "targets=$targets" >> "$GITHUB_OUTPUT"
+        echo "build_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+        echo "Planned targets: $targets"
+
+  build:
+    name: Build (${{ matrix.target.ref }})
+    needs: plan
+    strategy:
       fail-fast: false
       matrix:
-        include:
-        - arch: x86_64
-          runner: ubuntu-24.04
-    runs-on: ${{ matrix.runner }}
-    env:
-      LLVM_COMMIT: ${{ needs.setup.outputs.llvm-commit }}
-    steps: &stage
-    - uses: actions/checkout@main
-    - name: Free disk space
-      run: |
-        sudo rm -rf \
-          /usr/local/lib/android \
-          /usr/local/.ghcup /opt/ghc \
-          /usr/share/dotnet \
-          /usr/share/swift \
-          /opt/hostedtoolcache/CodeQL \
-          /usr/lib/jvm \
-          /usr/local/share/powershell \
-          "$AGENT_TOOLSDIRECTORY"
-        sudo docker system prune -af
-        df -h /
-    - name: Install dependencies
-      run: bash ci.sh deps
-    - name: Fetch LLVM
-      if: env.LLVM_COMMIT
-      run: bash ci.sh fetch "$LLVM_COMMIT"
-    - uses: actions/download-artifact@main
-      if: env.RESTORE
-      with:
-        name: ${{ env.RESTORE }}-${{ matrix.arch }}.tar.zst
-    - name: Unpack artifact
-      if: env.RESTORE
-      run: bash ci.sh unpack ${{ env.RESTORE }}-${{ matrix.arch }}.tar.zst
-    - name: Run stage
-      run: bash ci.sh llvm --actions-stage ${{ github.job }}
-    - name: Pack artifact
-      if: always()
-      run: bash ci.sh pack ${{ github.job }}-${{ matrix.arch }}.tar.zst
-    - uses: actions/upload-artifact@main
-      if: always()
-      with:
-        path: ${{ github.job }}-${{ matrix.arch }}.tar.zst
-        archive: false
-
-  ir-instrument:
-    name: Build IR instrumented LLVM (${{ matrix.arch }})
-    needs: bootstrap
-    strategy: *matrix
-    runs-on: ${{ matrix.runner }}
-    env:
-      RESTORE: bootstrap
-    steps: *stage
-
-  ir-profile:
-    name: Profile IR instrumented LLVM (${{ matrix.arch }})
-    needs: ir-instrument
-    strategy: *matrix
-    runs-on: ${{ matrix.runner }}
-    env:
-      RESTORE: ir-instrument
-    steps: *stage
-
-  cs-instrument:
-    name: Build CSIR instrumented LLVM (${{ matrix.arch }})
-    needs: ir-profile
-    strategy: *matrix
-    runs-on: ${{ matrix.runner }}
-    env:
-      RESTORE: ir-profile
-    steps: *stage
-
-  cs-profile:
-    name: Profile CSIR instrumented LLVM (${{ matrix.arch }})
-    needs: cs-instrument
-    strategy: *matrix
-    runs-on: ${{ matrix.runner }}
-    env:
-      RESTORE: cs-instrument
-    steps: *stage
-
-  final:
-    name: Build final LLVM (${{ matrix.arch }})
-    needs: cs-profile
-    strategy: *matrix
-    runs-on: ${{ matrix.runner }}
-    env:
-      RESTORE: cs-profile
-    steps: *stage
-
-  bolt:
-    name: Optimize final LLVM with BOLT (${{ matrix.arch }})
-    needs: final
-    strategy: *matrix
-    runs-on: ${{ matrix.runner }}
-    env:
-      RESTORE: final
-    steps: *stage
-
-  dist:
-    name: Make distribution with binutils (${{ matrix.arch }})
-    needs: [setup, bolt]
-    strategy: *matrix
-    runs-on: ${{ matrix.runner }}
-    env:
-      BUILD_DATE: ${{ needs.setup.outputs.build-date }}
-      LLVM_BUILD_LABEL: ${{ needs.setup.outputs.llvm-label }}
-      LLVM_ARCHIVE_LABEL: ${{ needs.setup.outputs.llvm-archive-label }}
-    steps:
-    - uses: actions/checkout@main
-    - uses: actions/download-artifact@main
-      with:
-        name: bolt-${{ matrix.arch }}.tar.zst
-    - name: Install dependencies
-      run: bash ci.sh deps
-    - name: Unpack artifact
-      run: bash ci.sh unpack bolt-${{ matrix.arch }}.tar.zst
-    - name: Build binutils
-      run: bash ci.sh binutils
-    - name: Strip and patch toolchain
-      run: bash ci.sh fixup
-    - name: Make .tar.xz distribution
-      run: bash ci.sh dist
-    - uses: actions/upload-artifact@main
-      with:
-        name: distribution-${{ matrix.arch }}
-        path: |
-          a3-toolchain-*.tar.xz
-          notes.md
-    - name: Pack artifact
-      if: failure()
-      run: bash ci.sh pack dist-${{ matrix.arch }}.tar.zst
-    - uses: actions/upload-artifact@main
-      if: failure()
-      with:
-        path: dist-${{ matrix.arch }}.tar.zst
-        archive: false
-
-  # Publish every arch in one release from one job, so they share its tag
-  release:
-    name: Publish release
-    needs: [setup, dist]
-    if: github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
     permissions:
       contents: write
-    concurrency: release
-    env:
-      BUILD_DATE: ${{ needs.setup.outputs.build-date }}
-      LLVM_COMMIT: ${{ needs.setup.outputs.llvm-commit }}
-    steps:
-    - uses: actions/checkout@main
-    - uses: actions/download-artifact@main
-      with:
-        pattern: distribution-*
-    - name: Show release notes
-      run: |
-        found=false
-        for note in notes.md distribution-*/notes.md; do
-          [[ -f $note ]] || continue
-          found=true
-          echo "--- $note ---"
-          cat "$note"
-        done
-        if [[ $found == false ]]; then
-          echo "No distribution notes found" >&2
-          exit 1
-        fi
-    - name: Publish release
-      run: bash ci.sh release
-      env:
-        GH_TOKEN: ${{ github.token }}
+    uses: ./.github/workflows/build-target.yml
+    with:
+      llvm_ref: ${{ matrix.target.ref }}
+      llvm_commit: ${{ matrix.target.commit }}
+      llvm_label: ${{ matrix.target.label }}
+      llvm_archive_label: ${{ matrix.target.archive_label }}
+      artifact_prefix: ${{ matrix.target.artifact_prefix }}
+      build_date: ${{ needs.plan.outputs.build-date }}
