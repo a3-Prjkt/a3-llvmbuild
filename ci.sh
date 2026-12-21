@@ -225,7 +225,7 @@ EOF
 
 # Publish the distributions of every arch, downloaded into distribution-<arch>
 function do_release() {
-    local assets=() build_date clang_version note notes release_date release_version tag
+    local assets=() build_date clang_version note notes notes_body release_date release_version tag title
 
     shopt -s nullglob
 
@@ -247,6 +247,12 @@ function do_release() {
         cmp "${notes[0]}" "$note"
     done
 
+    IFS= read -r title <"${notes[0]}" || true
+    if [[ -z $title ]]; then
+        echo "Could not determine release title from ${notes[0]}" >&2
+        return 1
+    fi
+
     clang_version=$(sed -n 's/^- Clang Version: //p' "${notes[0]}")
     release_version=$(sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/' <<<"$clang_version")
     if [[ ! $release_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -266,10 +272,11 @@ function do_release() {
         echo "No toolchain archives found under $base" >&2
         return 1
     fi
+    notes_body=$(tail -n +2 "${notes[0]}")
     gh release create "$tag" "${assets[@]}" \
-        --title "$tag" \
-        --notes-file "${notes[0]}" \
-        --target "$(git -C "$base" rev-parse HEAD)"
+        --title "$title" \
+        --notes-file - \
+        --target "$(git -C "$base" rev-parse HEAD)" <<<"$notes_body"
 }
 
 # Run the requested action with any extra arguments (e.g. 'ci.sh llvm --actions-stage final')
